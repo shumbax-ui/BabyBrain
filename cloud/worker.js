@@ -1,16 +1,11 @@
-import { initial, validate } from "./memory.js";
-
-import {
-  loadMemory,
-  initializeMemory,
-  databaseHealth,
-} from "./database.js";
-
+import { databaseHealth } from "./database.js";
 import { authenticate } from "./auth.js";
 import { login } from "./login.js";
-import { runScan } from "./scan.js";
 import { runScheduled } from "./scheduler.js";
-import { legacyApi } from "./legacy-api.js";
+import { getAccount } from "./permissions.js";
+import { multiUserApi } from "./multi-user-api.js";
+
+const VERSION = "3.3.0";
 
 const ASSET_ROUTES = {
   "/": "/index.html",
@@ -20,51 +15,38 @@ const ASSET_ROUTES = {
   "/login.html": "/login.html",
   "/auth.js": "/auth.js",
   "/app.js": "/app.js",
-  "/app.css": "/app.css",
+  "/app.css": "/app.css"
 };
 
 function json(data, status = 200) {
-  return new Response(JSON.stringify(data), {
+  return Response.json(data, {
     status,
     headers: {
-      "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
-      "Referrer-Policy": "no-referrer",
-    },
+      "Referrer-Policy": "no-referrer"
+    }
   });
 }
 
 async function serveAsset(request, env, assetPath) {
   if (!env.ASSETS) {
     return json({
-      error: "ASSETS binding missing",
+      error: "ASSETS binding missing"
     }, 500);
   }
 
-  const assetUrl = new URL(request.url);
+  const url = new URL(request.url);
 
-  assetUrl.pathname = assetPath;
-  assetUrl.search = "";
-
-  const assetRequest = new Request(
-    assetUrl.toString(),
-    {
-      method: request.method,
-    }
-  );
+  url.pathname = assetPath;
+  url.search = "";
 
   const response = await env.ASSETS.fetch(
-    assetRequest
+    new Request(url.toString(), {
+      method: request.method
+    })
   );
-
-  if (response.status === 404) {
-    return json({
-      error: "Static asset not found",
-      asset: assetPath,
-    }, 404);
-  }
 
   const headers = new Headers(response.headers);
 
@@ -89,24 +71,8 @@ async function serveAsset(request, env, assetPath) {
 
   return new Response(response.body, {
     status: response.status,
-    headers,
+    headers
   });
-}
-
-async function getMemory(env) {
-  let memory = await loadMemory(env);
-
-  if (!memory) {
-    memory = await initializeMemory(
-      env,
-      initial()
-    );
-  }
-
-  return {
-    ...memory,
-    state: validate(memory.state),
-  };
 }
 
 export default {
@@ -122,7 +88,7 @@ export default {
       if (Object.hasOwn(ASSET_ROUTES, path)) {
         if (!["GET", "HEAD"].includes(method)) {
           return json({
-            error: "Metodă nepermisă",
+            error: "Metoda nepermisa"
           }, 405);
         }
 
@@ -133,140 +99,89 @@ export default {
         );
       }
 
-      // PUBLIC HEALTH CHECK
+      // HEALTH CHECK
 
       if (
-        method === "GET" &&
-        path === "/api/health"
+        path === "/api/health" &&
+        method === "GET"
       ) {
         await databaseHealth(env);
 
         return json({
           status: "online",
           service: "BabyBrain Cloud Edition",
-          version: "3.0.1",
+          version: VERSION,
           platform: "Cloudflare Workers",
+          multiUser: true,
+          registration: false,
           assets: Boolean(env.ASSETS),
-          timestamp: new Date().toISOString(),
+          timestamp: new Date().toISOString()
         });
       }
 
-      // PUBLIC REGISTRATION DISABLED
+      // REGISTRATION TEMPORARILY DISABLED
 
       if (path === "/api/auth/register") {
         return json({
-          error: "Înregistrarea publică este dezactivată",
+          error: "Inregistrarea publica este dezactivata"
         }, 403);
       }
 
       // LOGIN
 
       if (
-        method === "POST" &&
-        path === "/api/auth/login"
+        path === "/api/auth/login" &&
+        method === "POST"
       ) {
         return await login(request, env);
       }
 
-      // PRIVATE ROUTES
+      // AUTHENTICATION
 
-      const user = await authenticate(
+      const identity = await authenticate(
         request,
         env
       );
 
-      if (!user) {
+      if (!identity) {
         return json({
-          error: "Autentificare necesară",
+          error: "Autentificare necesara"
         }, 401);
       }
 
-      const account = await env.DB.prepare(`
-        SELECT id, email
-        FROM users
-        WHERE id = ?
-        LIMIT 1
-      `)
-        .bind(user.sub)
-        .first();
-
-      if (!account) {
-        return json({
-          error: "Cont invalid",
-        }, 401);
-      }
+      const account = await getAccount(
+        env,
+        identity.sub
+      );
 
       if (
-        method === "GET" &&
-        path === "/api/auth/me"
+        !account ||
+        !["admin", "user"].includes(account.role)
+      ) {
+        return json({
+          error: "Cont invalid"
+        }, 401);
+      }
+
+      // CURRENT ACCOUNT
+
+      if (
+        path === "/api/auth/me" &&
+        method === "GET"
       ) {
         return json({
           authenticated: true,
-          user: account,
+          user: account
         });
       }
 
-      // ORIGINAL DASHBOARD API
+      // SECURE MULTI-USER API
 
-      const legacyResponse = await legacyApi(
+      return await multiUserApi(
         request,
-        env
+        env,
+        account
       );
-
-      if (legacyResponse) {
-        return legacyResponse;
-      }
-
-      // MANUAL SCAN
-
-      if (
-        method === "POST" &&
-        path === "/api/scan"
-      ) {
-        return json(await runScan(env));
-      }
-
-      // PERSISTENT MEMORY
-
-      if (
-        method === "GET" &&
-        path === "/api/memory"
-      ) {
-        const memory = await getMemory(env);
-
-        return json({
-          revision: memory.revision,
-          updatedAt: memory.updatedAt,
-          state: memory.state,
-        });
-      }
-
-      const endpoints = {
-        "/api/products": "products",
-        "/api/settings": "settings",
-        "/api/history": "history",
-        "/api/reports": "reports",
-        "/api/inventory": "inventory",
-        "/api/needs": "needs",
-        "/api/alerts": "alerts",
-        "/api/shops": "shops",
-        "/api/purchases": "purchases",
-      };
-
-      if (
-        method === "GET" &&
-        Object.hasOwn(endpoints, path)
-      ) {
-        const { state } = await getMemory(env);
-
-        return json(
-          state[endpoints[path]]
-        );
-      }
-
-      return json({
-        error: "Endpoint inexistent",
-      }, 404);
 
     } catch (error) {
       console.error(
@@ -275,7 +190,7 @@ export default {
       );
 
       return json({
-        error: "Eroare internă",
+        error: "Eroare interna"
       }, 500);
     }
   },
@@ -284,5 +199,5 @@ export default {
     ctx.waitUntil(
       runScheduled(env)
     );
-  },
+  }
 };
