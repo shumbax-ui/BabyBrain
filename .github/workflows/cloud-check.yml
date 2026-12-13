@@ -1,0 +1,41 @@
+name: BabyBrain Cloud Validation
+
+on:
+  push:
+    branches:
+      - cloud-edition
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check cloud/worker.js
+          node --check cloud/database.js
+          node --check cloud/memory.js
+          node --check cloud/fetcher.js
+          node --check cloud/hunter.js
+
+      - name: Validate Cloudflare Worker
+        run: npx --yes wrangler@4 deploy --dry-run --outdir dist-cloud
+
+      - name: Validate Hunter dependencies
+        run: npx --yes esbuild cloud/hunter.js --bundle --platform=browser --format=esm --outfile=dist-cloud/hunter.js
