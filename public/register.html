@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BabyBrain | Creează cont</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  background: #0b1120;
+  color: #f8fafc;
+  font-family: Arial, sans-serif;
+  padding: 20px;
+}
+
+.card {
+  width: 100%;
+  max-width: 420px;
+  padding: 32px;
+  background: #111827;
+  border: 1px solid #253247;
+  border-radius: 24px;
+  box-shadow: 0 20px 60px #0005;
+}
+
+.logo {
+  text-align: center;
+  font-size: 32px;
+  font-weight: bold;
+  color: #38bdf8;
+}
+
+.subtitle {
+  text-align: center;
+  color: #94a3b8;
+  margin-bottom: 30px;
+  font-size: 14px;
+}
+
+h2 {
+  text-align: center;
+}
+
+label {
+  display: block;
+  margin: 16px 0 8px;
+  font-size: 14px;
+}
+
+input {
+  width: 100%;
+  padding: 14px;
+  background: #0b1120;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  color: white;
+  font-size: 16px;
+}
+
+input:focus {
+  outline: 2px solid #38bdf8;
+}
+
+button {
+  width: 100%;
+  padding: 15px;
+  margin-top: 24px;
+  border: 0;
+  border-radius: 12px;
+  background: #38bdf8;
+  color: #082f49;
+  font-weight: bold;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: .5;
+  cursor: wait;
+}
+
+#message {
+  margin-top: 16px;
+  text-align: center;
+  font-size: 14px;
+}
+
+.footer {
+  margin-top: 24px;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 14px;
+}
+
+a {
+  color: #38bdf8;
+  text-decoration: none;
+}
+
+.badge {
+  text-align: center;
+  color: #34d399;
+  font-size: 12px;
+  letter-spacing: 2px;
+  margin-top: 8px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="card">
+
+  <div class="logo">🧠 BabyBrain</div>
+
+  <div class="badge">
+    FAMILY & FRIENDS
+  </div>
+
+  <p class="subtitle">
+    Smart Baby Shopping Intelligence
+  </p>
+
+  <h2>Creează cont gratuit</h2>
+
+  <form id="registerForm">
+
+    <label for="email">Adresa de email</label>
+
+    <input
+      id="email"
+      type="email"
+      autocomplete="email"
+      maxlength="254"
+      required
+    >
+
+    <label for="password">Parolă</label>
+
+    <input
+      id="password"
+      type="password"
+      autocomplete="new-password"
+      minlength="8"
+      maxlength="128"
+      placeholder="Minimum 8 caractere"
+      required
+    >
+
+    <label for="confirm">Confirmă parola</label>
+
+    <input
+      id="confirm"
+      type="password"
+      autocomplete="new-password"
+      minlength="8"
+      maxlength="128"
+      required
+    >
+
+    <button id="submit" type="submit">
+      Creează cont
+    </button>
+
+    <div id="message" role="status"></div>
+
+  </form>
+
+  <div class="footer">
+    Ai deja un cont?
+    <a href="/login">Autentifică-te</a>
+  </div>
+
+</div>
+
+<script>
+const form = document.getElementById("registerForm");
+const message = document.getElementById("message");
+const button = document.getElementById("submit");
+
+form.addEventListener("submit", async event => {
+  event.preventDefault();
+
+  const email = document.getElementById("email").value.trim();
+  const password = document.getElementById("password").value;
+  const confirm = document.getElementById("confirm").value;
+
+  message.style.color = "#f87171";
+
+  if (password !== confirm) {
+    message.textContent = "Parolele nu coincid.";
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = "Se creează contul...";
+  message.textContent = "";
+
+  try {
+    const response = await fetch("/api/auth/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        email,
+        password
+      })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        data.error || "Înregistrarea a eșuat."
+      );
+    }
+
+    message.style.color = "#34d399";
+    message.textContent = "Cont creat cu succes!";
+
+    form.reset();
+
+    setTimeout(() => {
+      window.location.href = "/login";
+    }, 1500);
+
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Creează cont";
+  }
+});
+</script>
+
+</body>
+</html>
