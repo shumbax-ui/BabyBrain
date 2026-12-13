@@ -2,7 +2,11 @@ import { load } from "cheerio";
 import { safe, fetchPage } from "./fetcher.js";
 import { extractProduct } from "../src/extract.js";
 import { norm, analyze, money } from "../src/analysis.js";
-import { types } from "./memory.js";
+import { identifyCategory } from "./discovery.js";
+import { inferProduct } from "./product-engine.js";
+
+const MAX_NEW_PRODUCTS = 4;
+const SHOP_CONCURRENCY = 3;
 
 const patterns = {
   eMAG: "/pd/",
@@ -19,11 +23,13 @@ const patterns = {
   Nichiduta: "[0-9]+$",
   Altex: "/cpd/",
   Notino: "/[^/]+/$",
-  Ozone: "/product/",
+  Ozone: "/product/"
 };
 
 export function adapter(shop) {
-  const pattern = new RegExp(patterns[shop.name] || ".");
+  const pattern = new RegExp(
+    patterns[shop.name] || "/[^/]+/?$"
+  );
 
   return {
     async page(url) {
@@ -31,28 +37,20 @@ export function adapter(shop) {
         throw new Error("Domeniu diferit");
       }
 
-      const r = await fetchPage(url);
+      const result = await fetchPage(url);
 
-      if (!r.ok) {
-        throw new Error(r.reason);
+      if (!result.ok) {
+        throw new Error(result.reason);
       }
 
-      return r.html;
+      return result.html;
     },
 
     async discover(s) {
       if (!shop.catalog) return [];
 
       const $ = load(await this.page(shop.catalog));
-      const urls = new Set();
-
-      const terms = [
-        ...s.needs
-          .filter((x) => x.status !== "Cumpărat")
-          .map((x) => x.preferred || x.name),
-        s.settings.primary,
-        s.settings.secondary,
-      ];
+      const urls = new Map();
 
       for (const a of $("a[href]").toArray()) {
         try {
@@ -60,315 +58,301 @@ export function adapter(shop) {
             new URL(a.attribs.href, shop.catalog).href
           );
 
-          const explicitSize = norm(u.pathname).match(
-            /(?:marimea|nr|size) (\d+)\b/
-          )?.[1];
-
           if (
-            explicitSize &&
-            explicitSize !== s.settings.size &&
-            u.pathname.includes("scutec")
+            u.host !== shop.host ||
+            u.search ||
+            !pattern.test(u.pathname) ||
+            s.products.some(x => x.url === u.href)
           ) {
             continue;
           }
 
-          if (
-            u.host === shop.host &&
-            !u.search &&
-            pattern.test(u.pathname) &&
-            terms.some((t) =>
-              norm(u.pathname).includes(norm(t))
-            ) &&
-            !s.products.some((x) => x.url === u.href)
-          ) {
-            urls.add(u.href);
+          const text = norm(
+            $(a).text() + " " + u.pathname
+          );
+
+          const category = identifyCategory(text);
+
+          if (!category) continue;
+
+          if (category === "Scutece") {
+            const size = text.match(
+              /(?:marimea|nr|size) (\d+)\b/
+            )?.[1];
+
+            if (size && size !== s.settings.size) {
+              continue;
+            }
           }
+
+          if (!urls.has(category)) {
+            urls.set(category, []);
+          }
+
+          urls.get(category).push(u.href);
+
         } catch {
-          // Ignoră linkurile invalide.
+          // Ignora linkurile invalide.
         }
       }
 
-      return [...urls].slice(0, 4);
-    },
+      const selected = new Set();
+
+      while (selected.size < MAX_NEW_PRODUCTS) {
+        let added = false;
+
+        for (const links of urls.values()) {
+          if (!links.length) continue;
+
+          selected.add(links.shift());
+          added = true;
+
+          if (selected.size >= MAX_NEW_PRODUCTS) {
+            break;
+          }
+        }
+
+        if (!added) break;
+      }
+
+      return [...selected];
+    }
   };
-}
-
-function infer(p, url, s) {
-  const name = p.name;
-  const b = norm(name);
-
-  const brand = [
-    s.settings.primary,
-    s.settings.secondary,
-  ].find((x) => b.includes(norm(x)));
-
-  const variant = [
-    "Premium Care",
-    "Harmonie",
-    "Baby Dry",
-    "Active Baby",
-    "Pants",
-    "Extra Care",
-    "Elite Soft",
-  ].find((x) => b.includes(norm(x)));
-
-  const size = b.match(
-    /(?:nr|marime[a]?|size|premium care|extra care|elite soft|baby dry|active baby|harmonie|pants) (\d+)\b/
-  )?.[1];
-
-  const qty = Number(
-    b.match(/(\d+) (?:buc|scutece)/)?.[1]
-  );
-
-  if (
-    brand &&
-    variant &&
-    !b.includes("servetel") &&
-    size === s.settings.size &&
-    qty &&
-    b.includes("scutec")
-  ) {
-    return {
-      ...types.products.parse({
-        name,
-        url,
-        brand,
-        variant,
-        size,
-        qty,
-        category: "Scutece",
-        unit: "buc",
-      }),
-      id: crypto.randomUUID(),
-    };
-  }
-
-  const need = s.needs.find(
-    (x) =>
-      x.category !== "Scutece" &&
-      b.includes(norm(x.preferred || x.name))
-  );
-
-  if (
-    need &&
-    ["Lapte praf", "Șervețele umede"].includes(
-      need.category
-    )
-  ) {
-    return;
-  }
-
-  if (need && p.brand) {
-    return {
-      ...types.products.parse({
-        name,
-        url,
-        brand: p.brand,
-        variant: name,
-        qty: 1,
-        category: need.category,
-        unit: "buc",
-      }),
-      id: crypto.randomUUID(),
-    };
-  }
 }
 
 export async function scan(s) {
   const at = new Date().toISOString();
+
   const errors = [];
   const ok = [];
   const changes = [];
 
   let checked = 0;
 
-  await Promise.all(
-    s.shops
-      .filter((x) => x.enabled)
-      .map(async (shop) => {
-        const api = adapter(shop);
+  const shops = s.shops.filter(x => x.enabled);
 
-        const fail = (e, u) =>
-          errors.push(
-            (
-              shop.name +
-              " • " +
-              e.message +
-              " " +
-              u
-            ).slice(0, 500)
-          );
+  async function scanShop(shop) {
+    const api = adapter(shop);
 
-        let links = [];
+    const fail = (error, url = "") => {
+      errors.push(
+        (
+          shop.name +
+          " • " +
+          error.message +
+          " " +
+          url
+        ).slice(0, 500)
+      );
+    };
 
-        try {
-          links = await api.discover(s);
-        } catch (e) {
-          fail(e, shop.catalog);
-        }
+    let links = [];
 
-        const items = s.products.filter(
-          (x) =>
-            safe(x.url).host === shop.host &&
-            !["Respins", "Cumpărat"].includes(x.status)
+    try {
+      links = await api.discover(s);
+    } catch (error) {
+      fail(error, shop.catalog);
+    }
+
+    const items = s.products.filter(
+      x =>
+        safe(x.url).host === shop.host &&
+        !["Respins", "Cumpărat"].includes(x.status)
+    );
+
+    const targets = [
+      ...new Set([
+        ...items.map(x => x.url),
+        ...links
+      ])
+    ];
+
+    if (!targets.length) {
+      fail(new Error(
+        shop.catalog
+          ? "Niciun produs identificat"
+          : "Catalog neconfigurat"
+      ));
+
+      return;
+    }
+
+    for (const url of targets) {
+      try {
+        const p = extractProduct(
+          await api.page(url)
         );
 
-        for (const url of [
-          ...new Set([
-            ...items.map((x) => x.url),
-            ...links,
-          ]),
-        ]) {
-          try {
-            const p = extractProduct(
-              await api.page(url)
-            );
-
-            if (
-              !p ||
-              p.ambiguous ||
-              p.currency !== "RON" ||
-              !(p.priceRon > 0 && p.priceRon < 1e8) ||
-              typeof p.name !== "string" ||
-              p.name.length > 500
-            ) {
-              throw new Error(
-                "Date RON absente sau ambigue"
-              );
-            }
-
-            const name = load(p.name)
-              .text()
-              .trim()
-              .slice(0, 500);
-
-            const words = norm(
-              name + " " + (p.brand || "")
-            ).split(" ");
-
-            if (!name) {
-              throw new Error("Denumire lipsă");
-            }
-
-            let item = items.find(
-              (x) => x.url === url
-            );
-
-            const isNew = !item;
-
-            if (!item) {
-              item = infer(
-                { ...p, name },
-                url,
-                s
-              );
-            }
-
-            if (!item) continue;
-
-            if (
-              !norm(item.brand + " " + item.variant)
-                .split(" ")
-                .every((w) => words.includes(w)) ||
-              (
-                item.category === "Scutece" &&
-                (
-                  !words.includes(item.size) ||
-                  !words.includes(String(item.qty))
-                )
-              )
-            ) {
-              throw new Error(
-                "Varianta nu corespunde"
-              );
-            }
-
-            if (
-              item.category === "Lapte praf" &&
-              (
-                item.unit !== "g" ||
-                !new RegExp(
-                  "(?:^| )" +
-                  item.qty +
-                  " *g(?: |$)"
-                ).test(norm(name))
-              )
-            ) {
-              throw new Error(
-                "Gramajul formulei nu este confirmat"
-              );
-            }
-
-            if (isNew) {
-              s.products.push(item);
-            }
-
-            const id = item.id;
-
-            const prev = s.history.findLast(
-              (x) => x.id === id
-            );
-
-            if (
-              !prev ||
-              prev.stock !== p.inStock ||
-              prev.price !== p.priceRon
-            ) {
-              changes.push(
-                shop.name +
-                " • " +
-                name +
-                " • " +
-                (
-                  prev
-                    ? money(prev.price) + " → "
-                    : "Nou • "
-                ) +
-                money(p.priceRon) +
-                " • " +
-                (
-                  p.inStock === null
-                    ? "stoc necunoscut"
-                    : p.inStock
-                      ? "în stoc"
-                      : "indisponibil"
-                )
-              );
-            }
-
-            s.history.push({
-              id,
-              at: new Date().toISOString(),
-              price: p.priceRon,
-              stock: p.inStock,
-              shipping: item.shipping,
-              name,
-              declared:
-                p.declared > 0 &&
-                p.declared <= 100
-                  ? p.declared
-                  : null,
-            });
-
-            checked++;
-
-            if (!ok.includes(shop.name)) {
-              ok.push(shop.name);
-            }
-
-          } catch (e) {
-            fail(e, url);
-          }
+        if (
+          !p ||
+          p.ambiguous ||
+          p.currency !== "RON" ||
+          !(p.priceRon > 0 && p.priceRon < 1e8) ||
+          typeof p.name !== "string" ||
+          p.name.length > 500
+        ) {
+          throw new Error(
+            "Date RON absente sau ambigue"
+          );
         }
-      })
-  );
+
+        const name = load(p.name)
+          .text()
+          .trim()
+          .slice(0, 500);
+
+        if (!name) {
+          throw new Error("Denumire lipsa");
+        }
+
+        let item = items.find(x => x.url === url);
+        const isNew = !item;
+
+        if (!item) {
+          item = inferProduct(
+            { ...p, name },
+            url,
+            s
+          );
+        }
+
+        if (!item) continue;
+
+        const words = norm(
+          name + " " + (p.brand || "")
+        ).split(" ");
+
+        if (
+          !norm(item.brand + " " + item.variant)
+            .split(" ")
+            .every(w => words.includes(w))
+        ) {
+          throw new Error(
+            "Varianta nu corespunde"
+          );
+        }
+
+        if (
+          item.category === "Scutece" &&
+          (
+            !words.includes(item.size) ||
+            !words.includes(String(item.qty))
+          )
+        ) {
+          throw new Error(
+            "Marimea sau cantitatea nu corespunde"
+          );
+        }
+
+        if (
+          item.category === "Lapte praf" &&
+          (
+            item.unit !== "g" ||
+            !new RegExp(
+              "(?:^| )" +
+              item.qty +
+              " *g(?: |$)"
+            ).test(norm(name))
+          )
+        ) {
+          throw new Error(
+            "Gramajul formulei nu este confirmat"
+          );
+        }
+
+        if (
+          item.category === "Șervețele umede" &&
+          (
+            /\d+\s*x\s*\d+/.test(norm(name)) ||
+            !new RegExp(
+              "(?:^| )" +
+              item.qty +
+              " *(?:buc|servetele)"
+            ).test(norm(name))
+          )
+        ) {
+          throw new Error(
+            "Cantitatea servetelelor nu este confirmata"
+          );
+        }
+
+        if (isNew) {
+          if (s.products.length >= 5000) {
+            throw new Error(
+              "Limita produselor a fost atinsa"
+            );
+          }
+
+          s.products.push(item);
+        }
+
+        const prev = s.history.findLast(
+          x => x.id === item.id
+        );
+
+        if (
+          !prev ||
+          prev.price !== p.priceRon ||
+          prev.stock !== p.inStock
+        ) {
+          changes.push(
+            shop.name +
+            " • " +
+            name +
+            " • " +
+            (
+              prev
+                ? money(prev.price) + " → "
+                : "Nou • "
+            ) +
+            money(p.priceRon)
+          );
+        }
+
+        s.history.push({
+          id: item.id,
+          at: new Date().toISOString(),
+          price: p.priceRon,
+          stock: p.inStock,
+          shipping: item.shipping,
+          name,
+          declared:
+            p.declared > 0 &&
+            p.declared <= 100
+              ? p.declared
+              : null
+        });
+
+        checked++;
+
+        if (!ok.includes(shop.name)) {
+          ok.push(shop.name);
+        }
+
+      } catch (error) {
+        fail(error, url);
+      }
+    }
+  }
+
+  for (
+    let i = 0;
+    i < shops.length;
+    i += SHOP_CONCURRENCY
+  ) {
+    await Promise.all(
+      shops
+        .slice(i, i + SHOP_CONCURRENCY)
+        .map(scanShop)
+    );
+  }
 
   const report = {
     at,
     ok,
     errors,
     checked,
-    text: "",
+    text: ""
   };
 
   s.reports.unshift(report);
@@ -380,21 +364,19 @@ export async function scan(s) {
 
   const a = analyze(s);
 
-  const active = a.offers.filter(
-    (x) => x.valid
-  );
+  const active = a.offers.filter(x => x.valid);
 
   const partial = a.offers.filter(
-    (x) => x.live && !x.valid
+    x => x.live && !x.valid
   );
 
   const group = (title, rows) => [
     title,
     ...(rows.length ? rows : ["—"]),
-    "",
+    ""
   ];
 
-  const line = (x) =>
+  const line = x =>
     x.name +
     " • " +
     x.shop +
@@ -410,7 +392,7 @@ export async function scan(s) {
     ) +
     (
       x.real
-        ? " • reducere confirmată • economie posibilă " +
+        ? " • reducere confirmata • economie " +
           money(x.saving)
         : ""
     ) +
@@ -418,52 +400,56 @@ export async function scan(s) {
     x.url;
 
   report.text = [
-    "BabyBrain • " +
-      new Date(at).toLocaleString("ro-RO", {
-        timeZone: "Europe/Bucharest",
-      }),
+    "BabyBrain Universal Hunter 3.2",
+
+    new Date(at).toLocaleString("ro-RO", {
+      timeZone: "Europe/Bucharest"
+    }),
+
+    "Magazine active: " + shops.length,
+    "Magazine verificate: " + ok.length,
+    "Produse verificate: " + checked,
+
+    "",
 
     ...group(
-      "Oferte cu livrare • compară doar unități echivalente",
+      "Oferte cu livrare",
       active.map(line)
     ),
 
     ...group(
-      "Oferte parțiale",
+      "Oferte partiale",
       partial.map(line)
     ),
 
     ...group(
-      "Reduceri din listă",
-      active
-        .filter((x) => x.real && x.need)
-        .map(line)
+      "Reduceri confirmate",
+      active.filter(x => x.real).map(line)
     ),
 
-    ...group("Schimbări", changes),
+    ...group("Schimbari", changes),
 
     ...group("Alerte", a.alerts),
 
     ...group(
-      "Surse neverificate",
-      s.shops
-        .filter((x) => !ok.includes(x.name))
-        .map((x) => x.name)
+      "Magazine neverificate",
+      shops
+        .filter(x => !ok.includes(x.name))
+        .map(x => x.name)
     ),
 
-    ...errors,
+    ...errors
+
   ].join("\n");
 
   const notify =
     changes.length > 0 ||
-    a.alerts.some(
-      (x) => !s.alerts.includes(x)
-    );
+    a.alerts.some(x => !s.alerts.includes(x));
 
   s.alerts = a.alerts;
 
   return {
     report,
-    notify,
+    notify
   };
 }
