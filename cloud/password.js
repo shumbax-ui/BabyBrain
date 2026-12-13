@@ -1,6 +1,9 @@
 const encoder = new TextEncoder();
 const ITERATIONS = 100000;
 
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_LENGTH = 128;
+
 function toHex(bytes) {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, "0"))
@@ -48,8 +51,8 @@ async function derive(password, salt, iterations) {
 export async function hashPassword(password) {
   if (
     typeof password !== "string" ||
-    password.length < 16 ||
-    password.length > 128
+    password.length < MIN_PASSWORD_LENGTH ||
+    password.length > MAX_PASSWORD_LENGTH
   ) {
     throw new Error("Invalid password length");
   }
@@ -76,8 +79,8 @@ export async function verifyPassword(password, stored) {
   try {
     if (
       typeof password !== "string" ||
-      password.length < 16 ||
-      password.length > 128 ||
+      password.length < MIN_PASSWORD_LENGTH ||
+      password.length > MAX_PASSWORD_LENGTH ||
       typeof stored !== "string"
     ) {
       return false;
