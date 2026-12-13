@@ -4,11 +4,9 @@ import { extractProduct } from "../src/extract.js";
 import { norm, analyze, money } from "../src/analysis.js";
 import { identifyCategory } from "./discovery.js";
 import { inferProduct } from "./product-engine.js";
-import { discoverSitemap } from "./sitemap.js";
-import { createResourceManager, LIMITS } from "./resources.js";
 
-const MAX_NEW_PRODUCTS = LIMITS.MAX_NEW_PRODUCTS_PER_SHOP;
-const SHOP_CONCURRENCY = LIMITS.MAX_CONCURRENT_SHOPS;
+const MAX_NEW_PRODUCTS = 4;
+const SHOP_CONCURRENCY = 3;
 
 const patterns = {
   eMAG: "/pd/",
@@ -28,10 +26,7 @@ const patterns = {
   Ozone: "/product/"
 };
 
-export function adapter(
-  shop,
-  resources = createResourceManager()
-) {
+export function adapter(shop) {
   const pattern = new RegExp(
     patterns[shop.name] || "/[^/]+/?$"
   );
@@ -42,10 +37,7 @@ export function adapter(
         throw new Error("Domeniu diferit");
       }
 
-      const result = await fetchPage(
-        url,
-        resources
-      );
+      const result = await fetchPage(url);
 
       if (!result.ok) {
         throw new Error(result.reason);
@@ -55,107 +47,54 @@ export function adapter(
     },
 
     async discover(s) {
+      if (!shop.catalog) return [];
+
+      const $ = load(await this.page(shop.catalog));
       const urls = new Map();
 
-      const add = (url, category) => {
-        if (!category) return;
-
-        if (
-          s.products.some(x => x.url === url)
-        ) {
-          return;
-        }
-
-        if (!urls.has(category)) {
-          urls.set(category, []);
-        }
-
-        if (!urls.get(category).includes(url)) {
-          urls.get(category).push(url);
-        }
-      };
-
-      // EXISTING CATALOG
-
-      if (shop.catalog && resources.canContinue()) {
+      for (const a of $("a[href]").toArray()) {
         try {
-          const $ = load(
-            await this.page(shop.catalog)
+          const u = safe(
+            new URL(a.attribs.href, shop.catalog).href
           );
 
-          for (const a of $("a[href]").toArray()) {
-            try {
-              const u = safe(
-                new URL(
-                  a.attribs.href,
-                  shop.catalog
-                ).href
-              );
+          if (
+            u.host !== shop.host ||
+            u.search ||
+            !pattern.test(u.pathname) ||
+            s.products.some(x => x.url === u.href)
+          ) {
+            continue;
+          }
 
-              if (
-                u.host !== shop.host ||
-                u.search ||
-                !pattern.test(u.pathname)
-              ) {
-                continue;
-              }
+          const text = norm(
+            $(a).text() + " " + u.pathname
+          );
 
-              const text = norm(
-                $(a).text() + " " + u.pathname
-              );
+          const category = identifyCategory(text);
 
-              add(
-                u.href,
-                identifyCategory(text)
-              );
+          if (!category) continue;
 
-            } catch {
-              // Invalid URL
+          if (category === "Scutece") {
+            const size = text.match(
+              /(?:marimea|nr|size) (\d+)\b/
+            )?.[1];
+
+            if (size && size !== s.settings.size) {
+              continue;
             }
           }
-        } catch (error) {
-          console.log(
-            shop.name,
-            "Catalog:",
-            error.message
-          );
-        }
-      }
 
-      // AUTONOMOUS SITEMAP DISCOVERY
-
-      const total = [...urls.values()]
-        .reduce((sum, list) => sum + list.length, 0);
-
-      if (
-        total < MAX_NEW_PRODUCTS &&
-        resources.canContinue() &&
-        resources.remaining() > 5
-      ) {
-        try {
-          const discovery = await discoverSitemap(
-            shop,
-            resources
-          );
-
-          for (const item of discovery.candidates) {
-            add(item.url, item.category);
+          if (!urls.has(category)) {
+            urls.set(category, []);
           }
 
-          for (const error of discovery.errors) {
-            console.log(shop.name, error);
-          }
+          urls.get(category).push(u.href);
 
-        } catch (error) {
-          console.log(
-            shop.name,
-            "Sitemap:",
-            error.message
-          );
+        } catch {
+          // Ignora linkurile invalide.
         }
       }
-
-      // CATEGORY BALANCING
 
       const selected = new Set();
 
@@ -183,7 +122,6 @@ export function adapter(
 
 export async function scan(s) {
   const at = new Date().toISOString();
-  const resources = createResourceManager();
 
   const errors = [];
   const ok = [];
@@ -193,25 +131,8 @@ export async function scan(s) {
 
   const shops = s.shops.filter(x => x.enabled);
 
-  // ROTATE RETAILERS BETWEEN SCANS
-
-  const previous = s.reports.length
-    ? new Date(s.reports[0].at).getTime()
-    : 0;
-
-  const offset = shops.length
-    ? Math.floor(previous / 60000) % shops.length
-    : 0;
-
-  const ordered = [
-    ...shops.slice(offset),
-    ...shops.slice(0, offset)
-  ];
-
   async function scanShop(shop) {
-    if (!resources.canContinue()) return;
-
-    const api = adapter(shop, resources);
+    const api = adapter(shop);
 
     const fail = (error, url = "") => {
       errors.push(
@@ -225,17 +146,19 @@ export async function scan(s) {
       );
     };
 
-    const items = s.products.filter(
-      x => safe(x.url).host === shop.host
-    );
-
     let links = [];
 
     try {
       links = await api.discover(s);
     } catch (error) {
-      fail(error);
+      fail(error, shop.catalog);
     }
+
+    const items = s.products.filter(
+      x =>
+        safe(x.url).host === shop.host &&
+        !["Respins", "Cumpărat"].includes(x.status)
+    );
 
     const targets = [
       ...new Set([
@@ -246,15 +169,15 @@ export async function scan(s) {
 
     if (!targets.length) {
       fail(new Error(
-        "Niciun produs identificat"
+        shop.catalog
+          ? "Niciun produs identificat"
+          : "Catalog neconfigurat"
       ));
 
       return;
     }
 
     for (const url of targets) {
-      if (!resources.canContinue()) break;
-
       try {
         const p = extractProduct(
           await api.page(url)
@@ -282,10 +205,7 @@ export async function scan(s) {
           throw new Error("Denumire lipsa");
         }
 
-        let item = s.products.find(
-          x => x.url === url
-        );
-
+        let item = items.find(x => x.url === url);
         const isNew = !item;
 
         if (!item) {
@@ -352,7 +272,7 @@ export async function scan(s) {
           )
         ) {
           throw new Error(
-            "Cantitatea nu este confirmata"
+            "Cantitatea servetelelor nu este confirmata"
           );
         }
 
@@ -417,19 +337,15 @@ export async function scan(s) {
 
   for (
     let i = 0;
-    i < ordered.length;
+    i < shops.length;
     i += SHOP_CONCURRENCY
   ) {
-    if (!resources.canContinue()) break;
-
     await Promise.all(
-      ordered
+      shops
         .slice(i, i + SHOP_CONCURRENCY)
         .map(scanShop)
     );
   }
-
-  const stats = resources.stats();
 
   const report = {
     at,
@@ -484,7 +400,7 @@ export async function scan(s) {
     x.url;
 
   report.text = [
-    "BabyBrain Autonomous Hunter 3.4",
+    "BabyBrain Universal Hunter 3.2",
 
     new Date(at).toLocaleString("ro-RO", {
       timeZone: "Europe/Bucharest"
@@ -493,12 +409,6 @@ export async function scan(s) {
     "Magazine active: " + shops.length,
     "Magazine verificate: " + ok.length,
     "Produse verificate: " + checked,
-    "Solicitari HTTP: " + stats.requests,
-    "Durata: " + Math.round(stats.durationMs / 1000) + "s",
-
-    stats.limitReached
-      ? "Scanare partiala: limita de resurse atinsa"
-      : "Scanare finalizata in bugetul disponibil",
 
     "",
 
