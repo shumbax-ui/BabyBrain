@@ -2,6 +2,7 @@ name = "babybrain-api"
 main = "cloud/worker.js"
 compatibility_date = "2026-12-13"
 workers_dev = true
+compatibility_flags = ["nodejs_compat"]
 
 [observability]
 enabled = true
