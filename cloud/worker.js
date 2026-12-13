@@ -1,11 +1,12 @@
 import { databaseHealth } from "./database.js";
 import { authenticate } from "./auth.js";
 import { login } from "./login.js";
+import { register } from "./register.js";
 import { runScheduled } from "./scheduler.js";
 import { getAccount } from "./permissions.js";
 import { multiUserApi } from "./multi-user-api.js";
 
-const VERSION = "3.3.0";
+const VERSION = "3.3.1";
 
 const ASSET_ROUTES = {
   "/": "/index.html",
@@ -13,6 +14,8 @@ const ASSET_ROUTES = {
   "/index.html": "/index.html",
   "/login": "/login.html",
   "/login.html": "/login.html",
+  "/register": "/register.html",
+  "/register.html": "/register.html",
   "/auth.js": "/auth.js",
   "/app.js": "/app.js",
   "/app.css": "/app.css"
@@ -113,18 +116,30 @@ export default {
           version: VERSION,
           platform: "Cloudflare Workers",
           multiUser: true,
-          registration: false,
+          registration: true,
           assets: Boolean(env.ASSETS),
           timestamp: new Date().toISOString()
         });
       }
 
-      // REGISTRATION TEMPORARILY DISABLED
+      // PUBLIC REGISTRATION
 
       if (path === "/api/auth/register") {
-        return json({
-          error: "Inregistrarea publica este dezactivata"
-        }, 403);
+        if (method !== "POST") {
+          return json({
+            error: "Metoda nepermisa"
+          }, 405);
+        }
+
+        if (
+          request.headers.get("Origin") !== url.origin
+        ) {
+          return json({
+            error: "Acces interzis"
+          }, 403);
+        }
+
+        return await register(request, env);
       }
 
       // LOGIN
@@ -175,7 +190,7 @@ export default {
         });
       }
 
-      // SECURE MULTI-USER API
+      // MULTI-USER API
 
       return await multiUserApi(
         request,
