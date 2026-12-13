@@ -4,6 +4,8 @@ import { initializeAdmin } from "./admin.js";
 
 const MAX_ATTEMPTS = 5;
 const WINDOW_SECONDS = 900;
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_LENGTH = 128;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -197,8 +199,8 @@ export async function login(request, env) {
       !email ||
       email.length > 254 ||
       !email.includes("@") ||
-      password.length < 12 ||
-      password.length > 128
+      password.length < MIN_PASSWORD_LENGTH ||
+      password.length > MAX_PASSWORD_LENGTH
     ) {
       return json({
         error: "Date de autentificare invalide",
@@ -228,7 +230,8 @@ export async function login(request, env) {
 
         if (
           adminEmail &&
-          adminPassword.length >= 16
+          adminPassword.length >= MIN_PASSWORD_LENGTH &&
+          adminPassword.length <= MAX_PASSWORD_LENGTH
         ) {
           const [emailValid, passwordValid] =
             await Promise.all([
