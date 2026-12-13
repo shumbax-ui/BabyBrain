@@ -1,4 +1,5 @@
 import { initial, validate } from "./memory.js";
+
 import {
   loadMemory,
   initializeMemory,
@@ -6,8 +7,9 @@ import {
 } from "./database.js";
 
 import { authenticate } from "./auth.js";
-import { initializeAdmin } from "./admin.js";
 import { login } from "./login.js";
+import { runScan } from "./scan.js";
+import { runScheduled } from "./scheduler.js";
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -39,13 +41,14 @@ async function getMemory(env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
 
     try {
-      // Public health endpoint
+      // Public health check
+
       if (
         method === "GET" &&
         path === "/api/health"
@@ -62,6 +65,7 @@ export default {
       }
 
       // Public registration disabled
+
       if (path === "/api/auth/register") {
         return json({
           error: "Înregistrarea publică este dezactivată",
@@ -69,6 +73,7 @@ export default {
       }
 
       // Login
+
       if (
         method === "POST" &&
         path === "/api/auth/login"
@@ -76,7 +81,8 @@ export default {
         return await login(request, env);
       }
 
-      // Private API authentication
+      // Authentication
+
       const user = await authenticate(
         request,
         env
@@ -104,6 +110,7 @@ export default {
       }
 
       // Current user
+
       if (
         method === "GET" &&
         path === "/api/auth/me"
@@ -114,7 +121,19 @@ export default {
         });
       }
 
-      // Private memory
+      // Manual scan
+
+      if (
+        method === "POST" &&
+        path === "/api/scan"
+      ) {
+        const result = await runScan(env);
+
+        return json(result);
+      }
+
+      // Complete memory
+
       if (
         method === "GET" &&
         path === "/api/memory"
@@ -128,7 +147,8 @@ export default {
         });
       }
 
-      // Private products
+      // Products
+
       if (
         method === "GET" &&
         path === "/api/products"
@@ -137,7 +157,8 @@ export default {
         return json(state.products);
       }
 
-      // Private settings
+      // Settings
+
       if (
         method === "GET" &&
         path === "/api/settings"
@@ -146,7 +167,8 @@ export default {
         return json(state.settings);
       }
 
-      // Private price history
+      // Price history
+
       if (
         method === "GET" &&
         path === "/api/history"
@@ -155,7 +177,8 @@ export default {
         return json(state.history);
       }
 
-      // Private reports
+      // Reports
+
       if (
         method === "GET" &&
         path === "/api/reports"
@@ -164,7 +187,8 @@ export default {
         return json(state.reports);
       }
 
-      // Private inventory
+      // Inventory
+
       if (
         method === "GET" &&
         path === "/api/inventory"
@@ -173,13 +197,34 @@ export default {
         return json(state.inventory);
       }
 
-      // Private needs
+      // Needs
+
       if (
         method === "GET" &&
         path === "/api/needs"
       ) {
         const { state } = await getMemory(env);
         return json(state.needs);
+      }
+
+      // Alerts
+
+      if (
+        method === "GET" &&
+        path === "/api/alerts"
+      ) {
+        const { state } = await getMemory(env);
+        return json(state.alerts);
+      }
+
+      // Retailers
+
+      if (
+        method === "GET" &&
+        path === "/api/shops"
+      ) {
+        const { state } = await getMemory(env);
+        return json(state.shops);
       }
 
       return json({
@@ -198,26 +243,9 @@ export default {
     }
   },
 
+  // Autonomous daily execution
+
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(
-      (async () => {
-        try {
-          await initializeAdmin(env);
-          await getMemory(env);
-
-          console.log(
-            "BabyBrain initialization complete"
-          );
-
-        } catch (error) {
-          console.error(
-            "Initialization error:",
-            error.message
-          );
-
-          throw error;
-        }
-      })()
-    );
+    ctx.waitUntil(runScheduled(env));
   },
 };
