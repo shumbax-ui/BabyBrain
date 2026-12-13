@@ -1,5 +1,8 @@
 import { hashPassword } from "./password.js";
 
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_LENGTH = 128;
+
 export async function initializeAdmin(env) {
   const existing = await env.DB.prepare(`
     SELECT COUNT(*) AS total
@@ -32,8 +35,8 @@ export async function initializeAdmin(env) {
   }
 
   if (
-    password.length < 16 ||
-    password.length > 128
+    password.length < MIN_PASSWORD_LENGTH ||
+    password.length > MAX_PASSWORD_LENGTH
   ) {
     throw new Error("ADMIN_PASSWORD invalid");
   }
