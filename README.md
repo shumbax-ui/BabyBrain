@@ -36,3 +36,6 @@ Etapele implementate sunt persistența SQLite în src/memory.js, verificarea pag
 
 ## Extinderea pentru nou-născut
 La prima pornire, src/newborn.js adaugă zece pagini comerciale din config/newborn.json. Salvează o copie locală data/before-newborn.json înainte de migrare. Această copie poate conține date private și rămâne separată de istoricul activ. Lista orientativă permite alegerea individuală a necesităților. Nu toate sugestiile au oferte asociate. Filtrele Exploratorului arată paginile monitorizate. Prețurile pentru lapte praf sunt comparații comerciale. Nu sunt recomandări medicale sau de alimentație.
+## Cloud Edition 3.0
+
+Production deployment on Cloudflare Workers.
