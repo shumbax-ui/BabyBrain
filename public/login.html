@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1.0">
+
+  <title>BabyBrain Cloud</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: system-ui, sans-serif;
+      background: radial-gradient(
+        ellipse at top,
+        #17332d,
+        #0b1118 70%
+      );
+      color: #f1f5f9;
+    }
+
+    .login-card {
+      width: 420px;
+      max-width: 92%;
+      padding: 38px;
+      background: #141d26;
+      border: 1px solid #293740;
+      border-radius: 24px;
+      box-shadow: 0 25px 80px #0005;
+    }
+
+    .logo {
+      font-size: 46px;
+      text-align: center;
+    }
+
+    h1 {
+      text-align: center;
+      margin-bottom: 5px;
+      font-size: 32px;
+    }
+
+    .subtitle {
+      text-align: center;
+      color: #94a3b8;
+      margin-bottom: 30px;
+      font-size: 14px;
+    }
+
+    label {
+      display: block;
+      font-size: 13px;
+      margin-bottom: 8px;
+      color: #cbd5e1;
+    }
+
+    input {
+      width: 100%;
+      padding: 14px;
+      margin-bottom: 20px;
+      background: #0c131c;
+      color: white;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      outline: none;
+      font-size: 15px;
+    }
+
+    input:focus {
+      border-color: #34d399;
+    }
+
+    button {
+      width: 100%;
+      padding: 15px;
+      background: #34d399;
+      border: none;
+      border-radius: 10px;
+      color: #052e25;
+      font-weight: 700;
+      font-size: 15px;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #6ee7b7;
+    }
+
+    button:disabled {
+      opacity: .6;
+      cursor: wait;
+    }
+
+    .error {
+      color: #fca5a5;
+      font-size: 13px;
+      text-align: center;
+      margin-top: 16px;
+      min-height: 20px;
+    }
+
+    .footer {
+      margin-top: 25px;
+      text-align: center;
+      color: #64748b;
+      font-size: 12px;
+      line-height: 1.8;
+    }
+
+    .online {
+      color: #34d399;
+    }
+  </style>
+</head>
+
+<body>
+
+  <main class="login-card">
+
+    <div class="logo">🧠</div>
+
+    <h1>BabyBrain</h1>
+
+    <div class="subtitle">
+      Personal Shopping Intelligence
+    </div>
+
+    <form id="loginForm">
+
+      <label for="email">Email</label>
+
+      <input
+        id="email"
+        type="email"
+        autocomplete="username"
+        required
+      >
+
+      <label for="password">Parolă</label>
+
+      <input
+        id="password"
+        type="password"
+        autocomplete="current-password"
+        required
+      >
+
+      <button id="submitButton" type="submit">
+        Accesează BabyBrain
+      </button>
+
+      <div
+        id="error"
+        class="error"
+        role="alert"
+      ></div>
+
+    </form>
+
+    <div class="footer">
+      BabyBrain Cloud Edition 3.0
+      <br>
+      Private Access • Personal AI Agent
+      <br>
+      <span class="online">
+        ● Cloud Edition
+      </span>
+    </div>
+
+  </main>
+
+  <script src="/auth.js"></script>
+
+  <script>
+    const form =
+      document.getElementById("loginForm");
+
+    const button =
+      document.getElementById("submitButton");
+
+    const error =
+      document.getElementById("error");
+
+    async function check() {
+      if (
+        await window.BabyBrainAuth.checkSession()
+      ) {
+        window.location.replace("/");
+      }
+    }
+
+    check();
+
+    form.addEventListener(
+      "submit",
+      async (event) => {
+        event.preventDefault();
+
+        error.textContent = "";
+        button.disabled = true;
+        button.textContent = "Autentificare...";
+
+        try {
+          await window.BabyBrainAuth.login(
+            document.getElementById("email").value,
+            document.getElementById("password").value
+          );
+
+          window.location.replace("/");
+
+        } catch (e) {
+          error.textContent =
+            e.message || "Autentificare eșuată";
+
+        } finally {
+          button.disabled = false;
+          button.textContent = "Accesează BabyBrain";
+        }
+      }
+    );
+  </script>
+
+</body>
+</html>
