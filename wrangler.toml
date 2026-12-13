@@ -1,0 +1,12 @@
+name = "babybrain-api"
+main = "cloud/worker.js"
+compatibility_date = "2026-12-13"
+workers_dev = true
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "babybrain-db"
+database_id = "89f89326-2351-4e02-9619-5fa89698859e"
