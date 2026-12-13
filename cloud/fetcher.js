@@ -1,28 +1,11 @@
 import robots from "robots-parser";
+import { ALLOWED_HOSTS } from "./retailers.js";
 
 const BOT = "BabyBrainBot";
 const MAX_BYTES = 5000000;
 const TIMEOUT = 16000;
 const CACHE_TTL = 3600000;
 const MIN_DELAY = 3000;
-
-const allowedHosts = new Set([
-  "www.emag.ro",
-  "comenzi.bebetei.ro",
-  "comenzi.farmaciatei.ro",
-  "www.drmax.ro",
-  "www.helpnet.ro",
-  "carrefour.ro",
-  "www.auchan.ro",
-  "www.kaufland.ro",
-  "www.lidl.ro",
-  "www.dm.ro",
-  "noriel.ro",
-  "www.nichiduta.ro",
-  "altex.ro",
-  "www.notino.ro",
-  "www.ozone.ro",
-]);
 
 const cache = new Map();
 const last = new Map();
@@ -38,11 +21,9 @@ export function safe(s) {
     u.port ||
     u.username ||
     u.password ||
-    !/^([a-z0-9-]+\.)+ro$/.test(u.hostname)
+    !ALLOWED_HOSTS.has(u.hostname)
   ) {
-    throw new Error(
-      "Este necesar un domeniu HTTPS .ro"
-    );
+    throw new Error("Domeniu neautorizat");
   }
 
   u.hash = "";
@@ -51,13 +32,7 @@ export function safe(s) {
 }
 
 function allowedURL(url) {
-  const u = safe(url);
-
-  if (!allowedHosts.has(u.hostname)) {
-    throw new Error("Magazin neautorizat");
-  }
-
-  return u;
+  return safe(url);
 }
 
 async function read(url, delay = MIN_DELAY) {
@@ -76,13 +51,11 @@ async function read(url, delay = MIN_DELAY) {
 
   const response = await fetch(u.href, {
     method: "GET",
-
     redirect: "manual",
-
     signal: AbortSignal.timeout(TIMEOUT),
 
     headers: {
-      "User-Agent": BOT + "/3.0",
+      "User-Agent": BOT + "/3.2",
       "Accept-Language": "ro-RO,ro;q=0.9",
       "Accept": "text/html,text/plain,application/xhtml+xml",
     },
@@ -95,7 +68,7 @@ async function read(url, delay = MIN_DELAY) {
     await response.body?.cancel();
 
     throw new Error(
-      "Redirecționare neacceptată"
+      "Redirectionare neacceptata"
     );
   }
 
@@ -106,7 +79,7 @@ async function read(url, delay = MIN_DELAY) {
   if (declaredLength > MAX_BYTES) {
     await response.body?.cancel();
 
-    throw new Error("Pagină prea mare");
+    throw new Error("Pagina prea mare");
   }
 
   if (!response.body) {
@@ -133,7 +106,7 @@ async function read(url, delay = MIN_DELAY) {
       if (size > MAX_BYTES) {
         await reader.cancel();
 
-        throw new Error("Pagină prea mare");
+        throw new Error("Pagina prea mare");
       }
 
       html += decoder.decode(value, {
@@ -171,7 +144,7 @@ async function getRobots(u) {
     ![200, 404, 410].includes(r.code)
   ) {
     throw new Error(
-      "robots.txt inaccesibil • " + r.code
+      "robots.txt inaccesibil - " + r.code
     );
   }
 
@@ -179,9 +152,7 @@ async function getRobots(u) {
     r.code === 200 &&
     /<html/i.test(r.html)
   ) {
-    throw new Error(
-      "robots.txt invalid"
-    );
+    throw new Error("robots.txt invalid");
   }
 
   const rules = robots(
@@ -218,7 +189,7 @@ export async function fetchPage(url) {
 
     if (delay > 60000) {
       throw new Error(
-        "Pauză obligatorie peste 60 secunde"
+        "Pauza obligatorie peste 60 secunde"
       );
     }
 
@@ -254,7 +225,7 @@ export async function fetchPage(url) {
     }
 
     throw new Error(
-      "Magazinul nu a răspuns"
+      "Magazinul nu a raspuns"
     );
 
   } catch (error) {
