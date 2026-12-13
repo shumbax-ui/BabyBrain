@@ -1,5 +1,5 @@
 const encoder = new TextEncoder();
-const ITERATIONS = 600000;
+const ITERATIONS = 100000;
 
 function toHex(bytes) {
   return Array.from(bytes)
@@ -48,12 +48,10 @@ async function derive(password, salt, iterations) {
 export async function hashPassword(password) {
   if (
     typeof password !== "string" ||
-    password.length < 12 ||
+    password.length < 16 ||
     password.length > 128
   ) {
-    throw new Error(
-      "Parola trebuie să conțină între 12 și 128 de caractere"
-    );
+    throw new Error("Invalid password length");
   }
 
   const salt = crypto.getRandomValues(
@@ -74,13 +72,11 @@ export async function hashPassword(password) {
   ].join("$");
 }
 
-export async function verifyPassword(
-  password,
-  stored
-) {
+export async function verifyPassword(password, stored) {
   try {
     if (
       typeof password !== "string" ||
+      password.length < 16 ||
       password.length > 128 ||
       typeof stored !== "string"
     ) {
