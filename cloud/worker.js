@@ -10,6 +10,7 @@ import { authenticate } from "./auth.js";
 import { login } from "./login.js";
 import { runScan } from "./scan.js";
 import { runScheduled } from "./scheduler.js";
+import { legacyApi } from "./legacy-api.js";
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -23,6 +24,15 @@ function json(data, status = 200) {
     },
   });
 }
+
+const staticPaths = new Set([
+  "/",
+  "/index.html",
+  "/login.html",
+  "/auth.js",
+  "/app.js",
+  "/app.css",
+]);
 
 async function getMemory(env) {
   let memory = await loadMemory(env);
@@ -40,6 +50,35 @@ async function getMemory(env) {
   };
 }
 
+async function serveAsset(request, env) {
+  const response = await env.ASSETS.fetch(request);
+  const headers = new Headers(response.headers);
+
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Robots-Tag", "noindex, nofollow");
+  headers.set("Cache-Control", "no-store");
+
+  headers.set(
+    "Content-Security-Policy",
+    "default-src 'self'; " +
+    "script-src 'self' 'unsafe-inline'; " +
+    "style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data:; " +
+    "connect-src 'self'; " +
+    "frame-ancestors 'none'; " +
+    "base-uri 'none'; " +
+    "form-action 'self'; " +
+    "object-src 'none'"
+  );
+
+  return new Response(response.body, {
+    status: response.status,
+    headers,
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -47,6 +86,19 @@ export default {
     const method = request.method;
 
     try {
+
+      // Dashboard static assets
+
+      if (staticPaths.has(path)) {
+        if (!["GET", "HEAD"].includes(method)) {
+          return json({
+            error: "Metodă nepermisă",
+          }, 405);
+        }
+
+        return await serveAsset(request, env);
+      }
+
       // Public health check
 
       if (
@@ -58,13 +110,13 @@ export default {
         return json({
           status: "online",
           service: "BabyBrain Cloud Edition",
-          version: "3.0-dev",
+          version: "3.0",
           platform: "Cloudflare Workers",
           timestamp: new Date().toISOString(),
         });
       }
 
-      // Public registration disabled
+      // Disable public registration
 
       if (path === "/api/auth/register") {
         return json({
@@ -72,7 +124,7 @@ export default {
         }, 403);
       }
 
-      // Login
+      // Public login
 
       if (
         method === "POST" &&
@@ -81,7 +133,7 @@ export default {
         return await login(request, env);
       }
 
-      // Authentication
+      // Private authentication
 
       const user = await authenticate(
         request,
@@ -109,7 +161,7 @@ export default {
         }, 401);
       }
 
-      // Current user
+      // Current authenticated user
 
       if (
         method === "GET" &&
@@ -121,18 +173,29 @@ export default {
         });
       }
 
-      // Manual scan
+      // Original dashboard API compatibility
+
+      const legacyResponse = await legacyApi(
+        request,
+        env
+      );
+
+      if (legacyResponse) {
+        return legacyResponse;
+      }
+
+      // Manual Cloud scan
 
       if (
         method === "POST" &&
         path === "/api/scan"
       ) {
-        const result = await runScan(env);
-
-        return json(result);
+        return json(
+          await runScan(env)
+        );
       }
 
-      // Complete memory
+      // Persistent memory
 
       if (
         method === "GET" &&
@@ -147,84 +210,29 @@ export default {
         });
       }
 
-      // Products
+      // Private data endpoints
+
+      const endpoints = {
+        "/api/products": "products",
+        "/api/settings": "settings",
+        "/api/history": "history",
+        "/api/reports": "reports",
+        "/api/inventory": "inventory",
+        "/api/needs": "needs",
+        "/api/alerts": "alerts",
+        "/api/shops": "shops",
+        "/api/purchases": "purchases",
+      };
 
       if (
         method === "GET" &&
-        path === "/api/products"
+        Object.hasOwn(endpoints, path)
       ) {
         const { state } = await getMemory(env);
-        return json(state.products);
-      }
 
-      // Settings
-
-      if (
-        method === "GET" &&
-        path === "/api/settings"
-      ) {
-        const { state } = await getMemory(env);
-        return json(state.settings);
-      }
-
-      // Price history
-
-      if (
-        method === "GET" &&
-        path === "/api/history"
-      ) {
-        const { state } = await getMemory(env);
-        return json(state.history);
-      }
-
-      // Reports
-
-      if (
-        method === "GET" &&
-        path === "/api/reports"
-      ) {
-        const { state } = await getMemory(env);
-        return json(state.reports);
-      }
-
-      // Inventory
-
-      if (
-        method === "GET" &&
-        path === "/api/inventory"
-      ) {
-        const { state } = await getMemory(env);
-        return json(state.inventory);
-      }
-
-      // Needs
-
-      if (
-        method === "GET" &&
-        path === "/api/needs"
-      ) {
-        const { state } = await getMemory(env);
-        return json(state.needs);
-      }
-
-      // Alerts
-
-      if (
-        method === "GET" &&
-        path === "/api/alerts"
-      ) {
-        const { state } = await getMemory(env);
-        return json(state.alerts);
-      }
-
-      // Retailers
-
-      if (
-        method === "GET" &&
-        path === "/api/shops"
-      ) {
-        const { state } = await getMemory(env);
-        return json(state.shops);
+        return json(
+          state[endpoints[path]]
+        );
       }
 
       return json({
@@ -246,6 +254,8 @@ export default {
   // Autonomous daily execution
 
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(runScheduled(env));
+    ctx.waitUntil(
+      runScheduled(env)
+    );
   },
 };
