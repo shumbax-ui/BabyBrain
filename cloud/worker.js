@@ -12,6 +12,17 @@ import { runScan } from "./scan.js";
 import { runScheduled } from "./scheduler.js";
 import { legacyApi } from "./legacy-api.js";
 
+const ASSET_ROUTES = {
+  "/": "/index.html",
+  "/index": "/index.html",
+  "/index.html": "/index.html",
+  "/login": "/login.html",
+  "/login.html": "/login.html",
+  "/auth.js": "/auth.js",
+  "/app.js": "/app.js",
+  "/app.css": "/app.css",
+};
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -25,40 +36,43 @@ function json(data, status = 200) {
   });
 }
 
-const staticPaths = new Set([
-  "/",
-  "/index.html",
-  "/login.html",
-  "/auth.js",
-  "/app.js",
-  "/app.css",
-]);
-
-async function getMemory(env) {
-  let memory = await loadMemory(env);
-
-  if (!memory) {
-    memory = await initializeMemory(
-      env,
-      initial()
-    );
+async function serveAsset(request, env, assetPath) {
+  if (!env.ASSETS) {
+    return json({
+      error: "ASSETS binding missing",
+    }, 500);
   }
 
-  return {
-    ...memory,
-    state: validate(memory.state),
-  };
-}
+  const assetUrl = new URL(request.url);
 
-async function serveAsset(request, env) {
-  const response = await env.ASSETS.fetch(request);
+  assetUrl.pathname = assetPath;
+  assetUrl.search = "";
+
+  const assetRequest = new Request(
+    assetUrl.toString(),
+    {
+      method: request.method,
+    }
+  );
+
+  const response = await env.ASSETS.fetch(
+    assetRequest
+  );
+
+  if (response.status === 404) {
+    return json({
+      error: "Static asset not found",
+      asset: assetPath,
+    }, 404);
+  }
+
   const headers = new Headers(response.headers);
 
+  headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Robots-Tag", "noindex, nofollow");
-  headers.set("Cache-Control", "no-store");
 
   headers.set(
     "Content-Security-Policy",
@@ -79,6 +93,22 @@ async function serveAsset(request, env) {
   });
 }
 
+async function getMemory(env) {
+  let memory = await loadMemory(env);
+
+  if (!memory) {
+    memory = await initializeMemory(
+      env,
+      initial()
+    );
+  }
+
+  return {
+    ...memory,
+    state: validate(memory.state),
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -87,19 +117,23 @@ export default {
 
     try {
 
-      // Dashboard static assets
+      // STATIC ASSETS
 
-      if (staticPaths.has(path)) {
+      if (Object.hasOwn(ASSET_ROUTES, path)) {
         if (!["GET", "HEAD"].includes(method)) {
           return json({
             error: "Metodă nepermisă",
           }, 405);
         }
 
-        return await serveAsset(request, env);
+        return await serveAsset(
+          request,
+          env,
+          ASSET_ROUTES[path]
+        );
       }
 
-      // Public health check
+      // PUBLIC HEALTH CHECK
 
       if (
         method === "GET" &&
@@ -110,13 +144,14 @@ export default {
         return json({
           status: "online",
           service: "BabyBrain Cloud Edition",
-          version: "3.0",
+          version: "3.0.1",
           platform: "Cloudflare Workers",
+          assets: Boolean(env.ASSETS),
           timestamp: new Date().toISOString(),
         });
       }
 
-      // Disable public registration
+      // PUBLIC REGISTRATION DISABLED
 
       if (path === "/api/auth/register") {
         return json({
@@ -124,7 +159,7 @@ export default {
         }, 403);
       }
 
-      // Public login
+      // LOGIN
 
       if (
         method === "POST" &&
@@ -133,7 +168,7 @@ export default {
         return await login(request, env);
       }
 
-      // Private authentication
+      // PRIVATE ROUTES
 
       const user = await authenticate(
         request,
@@ -161,8 +196,6 @@ export default {
         }, 401);
       }
 
-      // Current authenticated user
-
       if (
         method === "GET" &&
         path === "/api/auth/me"
@@ -173,7 +206,7 @@ export default {
         });
       }
 
-      // Original dashboard API compatibility
+      // ORIGINAL DASHBOARD API
 
       const legacyResponse = await legacyApi(
         request,
@@ -184,18 +217,16 @@ export default {
         return legacyResponse;
       }
 
-      // Manual Cloud scan
+      // MANUAL SCAN
 
       if (
         method === "POST" &&
         path === "/api/scan"
       ) {
-        return json(
-          await runScan(env)
-        );
+        return json(await runScan(env));
       }
 
-      // Persistent memory
+      // PERSISTENT MEMORY
 
       if (
         method === "GET" &&
@@ -209,8 +240,6 @@ export default {
           state: memory.state,
         });
       }
-
-      // Private data endpoints
 
       const endpoints = {
         "/api/products": "products",
@@ -250,8 +279,6 @@ export default {
       }, 500);
     }
   },
-
-  // Autonomous daily execution
 
   async scheduled(controller, env, ctx) {
     ctx.waitUntil(
