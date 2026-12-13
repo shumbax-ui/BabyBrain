@@ -1,5 +1,6 @@
 import { createToken } from "./auth.js";
 import { verifyPassword } from "./password.js";
+import { initializeAdmin } from "./admin.js";
 
 const MAX_ATTEMPTS = 5;
 const WINDOW_SECONDS = 900;
@@ -10,8 +11,29 @@ function json(data, status = 200) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
+}
+
+async function secureEqual(a, b) {
+  const encoder = new TextEncoder();
+
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+
+  const x = new Uint8Array(hashA);
+  const y = new Uint8Array(hashB);
+
+  let difference = 0;
+
+  for (let i = 0; i < x.length; i++) {
+    difference |= x[i] ^ y[i];
+  }
+
+  return difference === 0;
 }
 
 async function reserveAttempt(env, identifier) {
@@ -69,6 +91,53 @@ async function reserveAttempt(env, identifier) {
   );
 }
 
+async function findUser(env, email) {
+  return await env.DB.prepare(`
+    SELECT id, email, password_hash
+    FROM users
+    WHERE email = ?
+    LIMIT 1
+  `)
+    .bind(email)
+    .first();
+}
+
+async function readBody(request) {
+  if (!request.body) {
+    throw new Error("INVALID_BODY");
+  }
+
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+
+  let size = 0;
+  let raw = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) break;
+
+      size += value.byteLength;
+
+      if (size > 4096) {
+        await reader.cancel();
+        throw new Error("BODY_TOO_LARGE");
+      }
+
+      raw += decoder.decode(value, { stream: true });
+    }
+
+    raw += decoder.decode();
+
+    return JSON.parse(raw);
+
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function login(request, env) {
   try {
     if (request.method !== "POST") {
@@ -98,19 +167,17 @@ export async function login(request, env) {
       }, 429);
     }
 
-    const raw = await request.text();
-
-    if (raw.length > 4096) {
-      return json({
-        error: "Cerere prea mare",
-      }, 413);
-    }
-
     let body;
 
     try {
-      body = JSON.parse(raw);
-    } catch {
+      body = await readBody(request);
+    } catch (error) {
+      if (error.message === "BODY_TOO_LARGE") {
+        return json({
+          error: "Cerere prea mare",
+        }, 413);
+      }
+
       return json({
         error: "JSON invalid",
       }, 400);
@@ -138,14 +205,49 @@ export async function login(request, env) {
       }, 400);
     }
 
-    const user = await env.DB.prepare(`
-      SELECT id, email, password_hash
-      FROM users
-      WHERE email = ?
-      LIMIT 1
-    `)
-      .bind(email)
-      .first();
+    let user = await findUser(env, email);
+
+    // INITIAL ADMIN BOOTSTRAP
+
+    if (!user) {
+      const existing = await env.DB.prepare(`
+        SELECT COUNT(*) AS total
+        FROM users
+      `).first();
+
+      if (Number(existing.total) === 0) {
+        const adminEmail =
+          typeof env.ADMIN_EMAIL === "string"
+            ? env.ADMIN_EMAIL.trim().toLowerCase()
+            : "";
+
+        const adminPassword =
+          typeof env.ADMIN_PASSWORD === "string"
+            ? env.ADMIN_PASSWORD
+            : "";
+
+        if (
+          adminEmail &&
+          adminPassword.length >= 16
+        ) {
+          const [emailValid, passwordValid] =
+            await Promise.all([
+              secureEqual(email, adminEmail),
+              secureEqual(password, adminPassword),
+            ]);
+
+          if (emailValid && passwordValid) {
+            await initializeAdmin(env);
+
+            user = await findUser(env, email);
+
+            console.log(
+              "BabyBrain administrator bootstrap completed"
+            );
+          }
+        }
+      }
+    }
 
     if (!user) {
       return json({
