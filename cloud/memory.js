@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { safe } from "../src/fetcher.js";
+import { safe } from "./fetcher.js";
 import seeds from "../config/seeds.json" with { type: "json" };
 export const categories =
   "Scutece|Șervețele umede|Igienă|Îngrijirea pielii|Biberoane|Încălzitoare|Sterilizatoare|Aparate formulă|Lapte praf|Haine|Accesorii|Cărucioare|Scaune auto|Pătuțuri|Saltele|Monitoare|Mobilier|Maternitate|NIPT".split(
