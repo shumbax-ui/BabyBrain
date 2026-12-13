@@ -10,8 +10,8 @@ const MIN_DELAY = 3000;
 const cache = new Map();
 const last = new Map();
 
-const sleep = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
 
 export function safe(s) {
   const u = new URL(s);
@@ -31,12 +31,16 @@ export function safe(s) {
   return u;
 }
 
-function allowedURL(url) {
-  return safe(url);
-}
+async function read(
+  url,
+  delay = MIN_DELAY,
+  resources = null
+) {
+  const u = safe(url);
 
-async function read(url, delay = MIN_DELAY) {
-  const u = allowedURL(url);
+  if (resources && !resources.canContinue()) {
+    throw new Error("Limita de scanare atinsa");
+  }
 
   const now = Date.now();
 
@@ -49,6 +53,8 @@ async function read(url, delay = MIN_DELAY) {
 
   await sleep(Math.max(0, start - now));
 
+  resources?.reserveRequest();
+
   const response = await fetch(u.href, {
     method: "GET",
     redirect: "manual",
@@ -57,8 +63,8 @@ async function read(url, delay = MIN_DELAY) {
     headers: {
       "User-Agent": BOT + "/3.2",
       "Accept-Language": "ro-RO,ro;q=0.9",
-      "Accept": "text/html,text/plain,application/xhtml+xml",
-    },
+      "Accept": "text/html,text/plain,application/xhtml+xml"
+    }
   });
 
   if (
@@ -85,7 +91,7 @@ async function read(url, delay = MIN_DELAY) {
   if (!response.body) {
     return {
       code: response.status,
-      html: "",
+      html: ""
     };
   }
 
@@ -110,7 +116,7 @@ async function read(url, delay = MIN_DELAY) {
       }
 
       html += decoder.decode(value, {
-        stream: true,
+        stream: true
       });
     }
 
@@ -122,14 +128,14 @@ async function read(url, delay = MIN_DELAY) {
 
   return {
     code: response.status,
-    html,
+    html
   };
 }
 
-async function getRobots(u) {
+async function getRobots(u, resources) {
   const path = u.origin + "/robots.txt";
 
-  let entry = cache.get(path);
+  const entry = cache.get(path);
 
   if (
     entry &&
@@ -138,11 +144,13 @@ async function getRobots(u) {
     return entry.rules;
   }
 
-  const r = await read(path);
+  const r = await read(
+    path,
+    MIN_DELAY,
+    resources
+  );
 
-  if (
-    ![200, 404, 410].includes(r.code)
-  ) {
+  if (![200, 404, 410].includes(r.code)) {
     throw new Error(
       "robots.txt inaccesibil - " + r.code
     );
@@ -162,17 +170,23 @@ async function getRobots(u) {
 
   cache.set(path, {
     at: Date.now(),
-    rules,
+    rules
   });
 
   return rules;
 }
 
-export async function fetchPage(url) {
+export async function fetchPage(
+  url,
+  resources = null
+) {
   try {
-    const u = allowedURL(url);
+    const u = safe(url);
 
-    const rules = await getRobots(u);
+    const rules = await getRobots(
+      u,
+      resources
+    );
 
     if (
       rules.isAllowed(u.href, BOT) === false
@@ -194,15 +208,26 @@ export async function fetchPage(url) {
     }
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (
+        resources &&
+        !resources.canContinue()
+      ) {
+        throw new Error(
+          "Limita de scanare atinsa"
+        );
+      }
+
       let r;
 
       try {
-        r = await read(u.href, delay);
+        r = await read(
+          u.href,
+          delay,
+          resources
+        );
 
       } catch (error) {
-        if (attempt === 1) {
-          throw error;
-        }
+        if (attempt === 1) throw error;
 
         continue;
       }
@@ -220,7 +245,7 @@ export async function fetchPage(url) {
 
       return {
         ok: true,
-        html: r.html,
+        html: r.html
       };
     }
 
@@ -231,7 +256,7 @@ export async function fetchPage(url) {
   } catch (error) {
     return {
       ok: false,
-      reason: error.message,
+      reason: error.message
     };
   }
 }
