@@ -15,7 +15,7 @@ html_handling = "none"
 not_found_handling = "none"
 
 [triggers]
-crons = ["0 6 * * *"]
+crons = ["*/10 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
